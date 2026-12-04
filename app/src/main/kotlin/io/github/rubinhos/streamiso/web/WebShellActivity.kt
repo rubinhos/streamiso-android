@@ -55,6 +55,8 @@ import io.github.rubinhos.streamiso.setup.ServerSetupActivity
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * The native shell: a full-screen WebView showing the StreamISO web interface, plus what only the
@@ -333,6 +335,13 @@ class WebShellActivity : Activity() {
 
     private fun setUpPictureInPicture() {
         if (!pipSupported()) return
+        // The window's size in picture-in-picture is only final after the mode change, and changes when the viewer
+        // resizes the small window. Posted: a layout must not be requested from inside a layout pass.
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                root.post { if (!isDestroyed) fitWebViewToWindow() }
+            }
+        }
         val filter = IntentFilter().apply {
             addAction(ACTION_PIP_TOGGLE)
             addAction(ACTION_PIP_REWIND)
@@ -391,10 +400,38 @@ class WebShellActivity : Activity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         // The small window shows the video alone: the window's own buttons replace the page's bar.
         webView.evaluateJavascript(pipStyleScript(isInPictureInPictureMode), null)
+        fitWebViewToWindow()
         if (isInPictureInPictureMode) {
             val player = client
             background.execute { refreshPipState(player) }
         }
+    }
+
+    /**
+     * In picture-in-picture the window is only about 250 dp wide, and at that width the video page (Neko) switches to
+     * its layout for narrow phones, which leaves part of the window black. So there the WebView keeps a desktop
+     * width, at the window's proportions, and is drawn scaled down to fit. The page never sees the small size.
+     */
+    private fun fitWebViewToWindow() {
+        val width = root.width - root.paddingLeft - root.paddingRight
+        val height = root.height - root.paddingTop - root.paddingBottom
+        val params = webView.layoutParams
+        val factor = if (isInPictureInPictureMode && width > 0 && height > 0) {
+            max(1f, PIP_LAYOUT_WIDTH_DP * resources.displayMetrics.density / width)
+        } else {
+            1f
+        }
+        val newWidth = if (factor > 1f) (width * factor).roundToInt() else ViewGroup.LayoutParams.MATCH_PARENT
+        val newHeight = if (factor > 1f) (height * factor).roundToInt() else ViewGroup.LayoutParams.MATCH_PARENT
+        if (params.width != newWidth || params.height != newHeight) {
+            params.width = newWidth
+            params.height = newHeight
+            webView.layoutParams = params
+        }
+        webView.pivotX = 0f
+        webView.pivotY = 0f
+        webView.scaleX = 1f / factor
+        webView.scaleY = 1f / factor
     }
 
     // Reads whether the disc plays, for the play/pause button. Runs on the background thread.
@@ -622,6 +659,9 @@ class WebShellActivity : Activity() {
         const val PAGE_TIMEOUT_SECONDS = 20
 
         const val SKIP_SECONDS = 10
+
+        // The width the page is laid out at in picture-in-picture: wider than the usual phone layouts' limits.
+        const val PIP_LAYOUT_WIDTH_DP = 1024
         const val ACTION_PIP_TOGGLE = "io.github.rubinhos.streamiso.PIP_TOGGLE"
         const val ACTION_PIP_REWIND = "io.github.rubinhos.streamiso.PIP_REWIND"
         const val ACTION_PIP_FORWARD = "io.github.rubinhos.streamiso.PIP_FORWARD"
