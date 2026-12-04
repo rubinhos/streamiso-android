@@ -29,4 +29,9 @@
     <string name="use_address">Use %1$s</string>
 
     <string name="server_dialog_message">Connected to %1$s</string>
+
+    <string name="pip_play">Play</string>
+    <string name="pip_pause">Pause</string>
+    <string name="pip_rewind">Back 10 seconds</string>
+    <string name="pip_forward">Forward 10 seconds</string>
 </resources>

@@ -68,13 +68,23 @@ Tailscale IP in `SERVER_IP`.
 | Where | Screen | Back button |
 |---|---|---|
 | Catalog | Follows the phone's rotation setting | Leaves the app |
-| Playing a DVD | Immersive full screen, locked in landscape, stays on | Stops the disc and returns to the catalog |
+| Playing a DVD | Immersive full screen, locked in landscape, stays on; a tap shows the controls; picture-in-picture when you go home | Stops the disc and returns to the catalog |
 | Playing an audio CD | Locked in portrait, stays on | Stops the disc and returns to the catalog |
 | Connecting | "Connecting to ..." with a spinner, while the app checks `GET /healthz` (5 s at most, 8 s with a second address) | Leaves the app |
 | Server unreachable | Error with **Try again** and **Change address**, after 5 s at most (20 s if a page hangs) | Leaves the app |
 
 In immersive mode the system bars are hidden: swipe from the edge of the screen to bring them back, and swipe again
 for the Back gesture.
+
+**Tap the video to show the controls.** While a DVD plays, a tap on the picture opens the player's bar (pause, back
+and forward 10 seconds, the seek bar and the rest), and another tap closes it. It also closes by itself after 5 seconds.
+In a disc menu, a tap only presses the menu's buttons, as before: open the bar there with the handle at the bottom.
+
+**Picture-in-picture.** While a DVD plays, going to the home screen shrinks the video into a small window that stays
+on top of other apps, with buttons to go back 10 seconds, pause or play, and go forward 10 seconds. Tap the window to
+bring the app back. Closing the window does not stop the disc on the server: open the app and press Back for that.
+Android 12 and newer enter it by themselves with the home gesture or button; Android 11 with the Home button. It can
+be turned off for the app in Android's settings (Apps > StreamISO > Picture-in-picture).
 
 The app loads nothing from other sites. Top-level pages must come from the saved address that answered. Frames and
 resources may come from any port of the same host, because the video stream (Neko) is served from another port.
@@ -101,8 +111,8 @@ internet.**
 - **The web player cannot go fullscreen by itself in the app,** but DVDs are already full screen. With a current StreamISO
   server, its Fullscreen button is left out here, and the handle at the bottom collapses the controls instead.
 - **Changing a cover does nothing.** Editing is not a goal of this app, so it has no file picker. Use a browser.
-- **Sound stops when the app goes to the background,** and comes back when you return. The disc keeps playing on the
-  server. Swiping the app away does not stop the disc either: press Back first.
+- **Sound stops when the app goes to the background** (except in picture-in-picture), and comes back when you return.
+  The disc keeps playing on the server. Swiping the app away does not stop the disc either: press Back first.
 - **Tablets and unfolded foldables may ignore the landscape lock.** Android 16 ignores orientation locks on large
   screens for apps with this target version.
 - **The target is Android 16 (API 36) on purpose.** Apps that target API 37 need a runtime permission to reach the
@@ -124,7 +134,8 @@ with a different key, which happens if you installed a debug build. Uninstall it
 ## What has been tested
 
 Nothing has run on a phone or emulator yet, so everything about how the app behaves on a device is untested, including
-the WebRTC video in the WebView, sound, rotation, immersive mode, the Back button and the look of the icon.
+the WebRTC video in the WebView, sound, rotation, immersive mode, the Back button, tapping for the controls,
+picture-in-picture and the look of the icon.
 
 What has run is the build itself: the Build workflow compiles the debug APK and passes the unit tests on GitHub Actions.
 
@@ -224,7 +235,7 @@ tag. A tag you pushed by hand stays in place even if its release failed, so push
 app/src/main/kotlin/io/github/rubinhos/streamiso/
 ├── server/   address and URL rules, HTTP calls, saved addresses (no WebView code)
 ├── setup/    the screen that asks for the server addresses
-└── web/      the WebView shell: orientation, immersive mode, Back button, errors
+└── web/      the WebView shell: orientation, immersive mode, Back button, tap for controls, picture-in-picture, errors
 ```
 
 A later native client, with its own interface instead of the web one, can reuse `server/` and replace `web/`.

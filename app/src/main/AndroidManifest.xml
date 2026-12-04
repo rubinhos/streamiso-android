@@ -22,11 +22,13 @@
             android:name="android.webkit.WebView.MetricsOptOut"
             android:value="true" />
 
-        <!-- configChanges: a rotation must not reload the page, that would drop the video stream. -->
+        <!-- configChanges: a rotation must not reload the page, that would drop the video stream. The same goes
+             for entering and leaving picture-in-picture, which DVDs allow (see WebShellActivity). -->
         <activity
             android:name=".web.WebShellActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="true"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

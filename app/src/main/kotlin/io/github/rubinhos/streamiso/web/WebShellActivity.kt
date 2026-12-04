@@ -3,17 +3,29 @@ package io.github.rubinhos.streamiso.web
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Insets
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Rational
+import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -66,6 +78,13 @@ class WebShellActivity : Activity() {
     private lateinit var errorText: TextView
 
     private var route = Route.OTHER
+
+    // What the player page shows: known a moment after it opens, null elsewhere.
+    private var discKind: DiscKind? = null
+
+    // For the play/pause button of the picture-in-picture window.
+    private var pipPlaying = true
+    private var pipReceiverRegistered = false
     private var immersive = false
     private var stopping = false
     private var failedUrl: String? = null
@@ -103,23 +122,27 @@ class WebShellActivity : Activity() {
         setUpWebView()
         setUpErrorPanel()
         setUpBackButton()
+        setUpPictureInPicture()
 
         openPage(address.url("/"))
     }
 
-    override fun onPause() {
-        super.onPause()
-        if (::webView.isInitialized) webView.onPause()
+    // onStart and onStop rather than onResume and onPause: in picture-in-picture the activity is paused but still
+    // shown, and the video must keep playing there.
+    override fun onStart() {
+        super.onStart()
+        if (::webView.isInitialized) webView.onResume()
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::webView.isInitialized) webView.onResume()
+    override fun onStop() {
+        super.onStop()
+        if (::webView.isInitialized) webView.onPause()
     }
 
     override fun onDestroy() {
         background.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
+        if (pipReceiverRegistered) unregisterReceiver(pipReceiver)
         if (::webView.isInitialized) {
             root.removeView(webView)
             webView.destroy()
@@ -186,6 +209,8 @@ class WebShellActivity : Activity() {
     }
 
     private fun applyDiscKind(kind: DiscKind?) {
+        discKind = kind
+        updatePictureInPicture()
         when (kind) {
             DiscKind.DVD -> {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -197,6 +222,8 @@ class WebShellActivity : Activity() {
     }
 
     private fun leavePlayer() {
+        discKind = null
+        updatePictureInPicture()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         setImmersiveMode(false)
@@ -239,6 +266,161 @@ class WebShellActivity : Activity() {
             }
         }
     }
+
+    // ------------------------------------------------------------------ tap to show the controls
+
+    /**
+     * While a DVD plays, the web player keeps its control bar collapsed (only its handle opens it), and a tap on
+     * the video goes to VLC, for the disc's menus. In the app, a tap on the video also opens the bar, or closes an
+     * open one, except in a disc menu (the server reports title 0 there), where the tap is for the menu's buttons.
+     * The touches still reach the page as before: this only watches them.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setUpTapForControls() {
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (route == Route.PLAYER && discKind == DiscKind.DVD && !isInPictureInPictureMode) {
+                    val density = resources.displayMetrics.density
+                    webView.evaluateJavascript(tapScript(e.x / density, e.y / density), null)
+                }
+                return false
+            }
+        })
+        webView.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            false
+        }
+    }
+
+    // Uses the player page's element ids (#player is the video's iframe, #handle the button that opens and closes
+    // the bar) and the body classes it sets. On a server whose page differs, it does nothing.
+    private fun tapScript(x: Float, y: Float): String = """
+        (function (x, y) {
+          var hit = document.elementFromPoint(x, y);
+          var handle = document.getElementById("handle");
+          var body = document.body;
+          if (!hit || hit.id !== "player" || !handle || !body.classList.contains("started")) return;
+          var open = body.classList.contains("ui-open");
+          fetch("/api/player/status").then(function (r) { return r.json(); }).then(function (st) {
+            if (!st || st.title === 0) return;
+            if (body.classList.contains("ui-open") === open) handle.click();
+          }).catch(function () {});
+        })($x, $y);
+    """.trimIndent()
+
+    // ------------------------------------------------------------------ picture-in-picture
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (route != Route.PLAYER) return
+            val player = client
+            when (intent.action) {
+                ACTION_PIP_TOGGLE -> {
+                    pipPlaying = !pipPlaying // at once, so the button answers the tap
+                    updatePictureInPicture()
+                    background.execute {
+                        player.command("toggle")
+                        refreshPipState(player)
+                    }
+                }
+                ACTION_PIP_REWIND -> background.execute { player.skip(-SKIP_SECONDS) }
+                ACTION_PIP_FORWARD -> background.execute { player.skip(SKIP_SECONDS) }
+            }
+        }
+    }
+
+    private fun pipSupported() = packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun setUpPictureInPicture() {
+        if (!pipSupported()) return
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_TOGGLE)
+            addAction(ACTION_PIP_REWIND)
+            addAction(ACTION_PIP_FORWARD)
+        }
+        // The buttons' intents name this package, and the receiver takes nothing from other apps.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(pipReceiver, filter)
+        }
+        pipReceiverRegistered = true
+    }
+
+    // Only for a DVD that plays: a CD has nothing to look at, and the catalog is not worth a small window.
+    private fun pipAllowed() =
+        pipSupported() && route == Route.PLAYER && discKind == DiscKind.DVD && errorPanel.visibility != View.VISIBLE
+
+    private fun pipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(
+                listOf(
+                    pipAction(ACTION_PIP_REWIND, R.drawable.ic_pip_rewind, R.string.pip_rewind),
+                    if (pipPlaying) {
+                        pipAction(ACTION_PIP_TOGGLE, R.drawable.ic_pip_pause, R.string.pip_pause)
+                    } else {
+                        pipAction(ACTION_PIP_TOGGLE, R.drawable.ic_pip_play, R.string.pip_play)
+                    },
+                    pipAction(ACTION_PIP_FORWARD, R.drawable.ic_pip_forward, R.string.pip_forward),
+                ),
+            )
+        // Android 12 and newer enter it by themselves when the viewer goes home, with a smooth animation.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(pipAllowed())
+        return builder.build()
+    }
+
+    private fun pipAction(action: String, icon: Int, title: Int): RemoteAction {
+        val intent = Intent(action).setPackage(packageName)
+        val pending = PendingIntent.getBroadcast(this, action.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE)
+        val label = getString(title)
+        return RemoteAction(Icon.createWithResource(this, icon), label, label, pending)
+    }
+
+    private fun updatePictureInPicture() {
+        if (pipSupported()) setPictureInPictureParams(pipParams())
+    }
+
+    // Android 11 has no automatic entry: the Home button or gesture lands here.
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && pipAllowed()) enterPictureInPictureMode(pipParams())
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // The small window shows the video alone: the window's own buttons replace the page's bar.
+        webView.evaluateJavascript(pipStyleScript(isInPictureInPictureMode), null)
+        if (isInPictureInPictureMode) {
+            val player = client
+            background.execute { refreshPipState(player) }
+        }
+    }
+
+    // Reads whether the disc plays, for the play/pause button. Runs on the background thread.
+    private fun refreshPipState(player: StreamIsoClient) {
+        val state = player.playbackState() ?: return
+        runOnUiThread {
+            if (!isDestroyed && state.playing != pipPlaying) {
+                pipPlaying = state.playing
+                updatePictureInPicture()
+            }
+        }
+    }
+
+    private fun pipStyleScript(on: Boolean): String = """
+        (function (on) {
+          var d = document, style = d.getElementById("streamiso-android-pip");
+          if (!style) {
+            style = d.createElement("style");
+            style.id = "streamiso-android-pip";
+            style.textContent = "html.streamiso-pip #ui, html.streamiso-pip #handle, html.streamiso-pip #navpad," +
+              " html.streamiso-pip #toast { display: none !important; }";
+            d.head.appendChild(style);
+          }
+          d.documentElement.classList.toggle("streamiso-pip", on);
+        })($on);
+    """.trimIndent()
 
     // ------------------------------------------------------------------ errors and server address
 
@@ -318,6 +500,7 @@ class WebShellActivity : Activity() {
         failedUrl = url.takeIf(address::allowsNavigation)
         errorText.text = getString(R.string.shell_error_message, address.display, detail)
         errorPanel.visibility = View.VISIBLE
+        updatePictureInPicture()
     }
 
     private fun openServerSetup() {
@@ -367,6 +550,8 @@ class WebShellActivity : Activity() {
                 request.deny()
             }
         }
+
+        setUpTapForControls()
 
         // Long press on the catalog changes the server. The player needs its touches for the video,
         // and text fields need their long press for pasting.
@@ -435,5 +620,10 @@ class WebShellActivity : Activity() {
     private companion object {
         // Generous: the server already answered the health check, so this only catches a load that hangs.
         const val PAGE_TIMEOUT_SECONDS = 20
+
+        const val SKIP_SECONDS = 10
+        const val ACTION_PIP_TOGGLE = "io.github.rubinhos.streamiso.PIP_TOGGLE"
+        const val ACTION_PIP_REWIND = "io.github.rubinhos.streamiso.PIP_REWIND"
+        const val ACTION_PIP_FORWARD = "io.github.rubinhos.streamiso.PIP_FORWARD"
     }
 }

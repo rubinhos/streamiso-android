@@ -10,6 +10,9 @@ enum class Health { OK, NOT_STREAMISO, UNREACHABLE }
 
 enum class DiscKind { DVD, CD }
 
+/** From GET /api/player/status. [time] and [length] are seconds, null in a disc menu that has none. */
+data class PlaybackState(val playing: Boolean, val time: Int?, val length: Int?)
+
 /** The few calls the app makes by itself. All of them block, so call them off the main thread. */
 class StreamIsoClient(private val address: ServerAddress) {
 
@@ -40,6 +43,42 @@ class StreamIsoClient(private val address: ServerAddress) {
         null
     }
 
+    /** Whether the disc plays and where it is, or null if nothing is open or the server did not answer. */
+    fun playbackState(): PlaybackState? = try {
+        val (status, body) = request("GET", "/api/player/status")
+        val player = JSONObject(body)
+        if (status != HttpURLConnection.HTTP_OK || player.optString("state") == "idle") {
+            null
+        } else {
+            PlaybackState(
+                playing = player.optString("state") == "playing",
+                time = player.optIntOrNull("time"),
+                length = player.optIntOrNull("length"),
+            )
+        }
+    } catch (_: JSONException) {
+        null
+    } catch (_: IOException) {
+        null
+    }
+
+    /** One of the player's commands (see POST /api/player/cmd in StreamISO's docs/API.md). */
+    fun command(action: String, value: Int? = null): Boolean = try {
+        val body = JSONObject().put("action", action)
+        if (value != null) body.put("value", value)
+        request("POST", "/api/player/cmd", body = body.toString()).first == HttpURLConnection.HTTP_OK
+    } catch (_: IOException) {
+        false
+    }
+
+    /** Moves [seconds] forward, or back when negative. False when the disc has no time to seek in. */
+    fun skip(seconds: Int): Boolean {
+        val state = playbackState() ?: return false
+        val time = state.time ?: return false
+        val length = state.length?.takeIf { it > 0 } ?: return false
+        return command("seek", (time + seconds).coerceIn(0, length - 1))
+    }
+
     /** Closes VLC on the server. Returns false if the server did not confirm it. */
     fun stop(): Boolean = try {
         request("POST", "/api/stop").first == HttpURLConnection.HTTP_OK
@@ -47,13 +86,26 @@ class StreamIsoClient(private val address: ServerAddress) {
         false
     }
 
-    private fun request(method: String, path: String, timeoutMillis: Int = TIMEOUT_MILLIS): Pair<Int, String> {
+    private fun JSONObject.optIntOrNull(name: String): Int? =
+        if (isNull(name)) null else optDouble(name).takeIf { !it.isNaN() }?.toInt()
+
+    private fun request(
+        method: String,
+        path: String,
+        timeoutMillis: Int = TIMEOUT_MILLIS,
+        body: String? = null,
+    ): Pair<Int, String> {
         val connection = URL(address.url(path)).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = method
             connection.connectTimeout = timeoutMillis
             connection.readTimeout = timeoutMillis
             connection.instanceFollowRedirects = false
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toByteArray()) }
+            }
             val status = connection.responseCode
             val stream = if (status < HttpURLConnection.HTTP_BAD_REQUEST) connection.inputStream else connection.errorStream
             return status to stream?.bufferedReader()?.use { it.readText() }.orEmpty()
