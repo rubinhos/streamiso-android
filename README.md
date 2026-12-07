@@ -7,7 +7,7 @@ The app is a thin native shell around the web interface your StreamISO server al
 browser tab cannot do: a home screen icon, full screen with the phone locked in landscape for DVDs, a screen that
 stays on while playing, and a Back button that stops the disc.
 
-> **Status: early prototype, not yet tested on a device.** See [What has been tested](#what-has-been-tested).
+> **Status: early prototype, tested on a device by its author.** See [What has been tested](#what-has-been-tested).
 
 ## About this project (read this first)
 
@@ -133,11 +133,11 @@ with a different key, which happens if you installed a debug build. Uninstall it
 
 ## What has been tested
 
-Nothing has run on a phone or emulator yet, so everything about how the app behaves on a device is untested, including
-the WebRTC video in the WebView, sound, rotation, immersive mode, the Back button, tapping for the controls,
-picture-in-picture and the look of the icon.
+The app has been installed and used on an Android device by its author. There are no automated tests on a device: how
+the app behaves there (the WebRTC video in the WebView, sound, rotation, immersive mode, the Back button, tapping for
+the controls, picture-in-picture) is checked by hand.
 
-What has run is the build itself: the Build workflow compiles the debug APK and passes the unit tests on GitHub Actions.
+The Build workflow compiles the debug APK and passes the unit tests on GitHub Actions.
 
 The unit tests cover only the address parsing, the rules for what may be loaded
 ([`ServerAddressTest`](app/src/test/kotlin/io/github/rubinhos/streamiso/server/ServerAddressTest.kt)) and which saved address
